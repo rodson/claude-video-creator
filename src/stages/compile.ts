@@ -24,6 +24,11 @@ export function renderRoot(p: Project, duration: number): string {
     { id: 'title', type: 'string', default: p.meta.title },
     { id: 'language', type: 'string', default: p.meta.language },
   ];
+  const audioKinds = new Set<string>();
+  const beds = p.assets
+    .filter(a => (a.kind === 'music' || a.kind === 'sfx') && a.status === 'validated' && !audioKinds.has(a.kind) && !!audioKinds.add(a.kind))
+    .map(a => `<audio id="${a.kind}" src="${a.path}" data-start="0" data-duration="${duration}"></audio>`)
+    .join('\n');
   return `<!doctype html>
 <html lang="zh-CN" data-composition-id="root" data-composition-duration="${duration}" data-width="${p.meta.width}" data-height="${p.meta.height}" data-fps="${p.meta.fps}" data-composition-variables='${JSON.stringify(variables)}'>
 <head>
@@ -36,6 +41,7 @@ body { margin: 0; font-family: "NotoSansSC", sans-serif; background: #101820; co
 </head>
 <body>
 <audio id="narration" src="${p.narration?.audioRef ?? 'assets/narration.wav'}" data-start="0" data-duration="${duration}"></audio>
+${beds}
 <div id="captions-track" data-track-kind="captions" class="clip" data-start="0" data-duration="${duration}">
 ${captions.map(s => `  ${host(s.id, s.start ?? 0, s.duration ?? 1)}`).join('\n')}
 </div>
@@ -62,13 +68,57 @@ export function compileAll(p: Project): Record<string, string> {
   return files;
 }
 
-function lockedElement(html: string, id: string): { whole: string; tag: string; body: string } | undefined {
-  const re = new RegExp(`(<([a-zA-Z][\\w-]*)[^>]*\\bid="${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>)([\\s\\S]*?)<\\/\\2>`);
+const ALL_ELEMENT_RE = /<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*\sid="([^"]+)"(?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/\1>/g;
+
+/** Attribute-aware element lookup: '>' inside a quoted attribute does not end the tag. */
+export function lockedElement(html: string, id: string): { whole: string; tag: string; body: string } | undefined {
+  const safe = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<([a-zA-Z][\\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*\\sid="${safe}"(?:[^>"']|"[^"]*"|'[^']*')*)>([\\s\\S]*?)<\\/\\1>`);
   const m = html.match(re);
-  return m ? { whole: m[0], tag: m[1], body: m[3] } : undefined;
+  return m ? { whole: m[0], tag: `<${m[1]}${m[2]}>`, body: m[3] } : undefined;
 }
 
-/** Surgical patch: locked element IDs keep their Studio-edited attributes and text. */
+/** Matching closing tag position for an opening tag, respecting same-tag nesting. */
+function matchingClose(html: string, tagName: string, openEnd: number): number {
+  const re = new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'g');
+  let depth = 1;
+  for (const m of html.matchAll(re)) {
+    if ((m.index ?? 0) < openEnd) continue;
+    depth += m[0].startsWith('</') ? -1 : 1;
+    if (depth === 0) return m.index ?? -1;
+  }
+  return -1;
+}
+
+/** Nearest enclosing element in Studio HTML: where to re-insert an added element. */
+function parentIdOf(html: string, id: string): string | undefined {
+  const at = html.indexOf(`id="${id}"`);
+  if (at < 0) return undefined;
+  const el = lockedElement(html, id);
+  const end = el ? html.indexOf(el.whole) + el.whole.length : at;
+  const tags = [...html.slice(0, at).matchAll(ALL_ELEMENT_RE)];
+  for (let i = tags.length - 1; i >= 0; i--) {
+    const m = tags[i];
+    const openEnd = (m.index ?? 0) + m[0].indexOf('>') + 1;
+    if (matchingClose(html, m[1], openEnd) >= end) return m[3];
+  }
+  return undefined;
+}
+
+/** Insert a Studio-added element before its parent's real closing tag (nesting aware). */
+function insertIntoParent(out: string, parentId: string, snippet: string): string | undefined {
+  const at = out.indexOf(`id="${parentId}"`);
+  if (at < 0) return undefined;
+  const openStart = out.lastIndexOf('<', at);
+  const openEnd = out.indexOf('>', at) + 1;
+  if (openStart < 0 || openEnd <= 0) return undefined;
+  const tagName = out.slice(openStart + 1).match(/^([a-zA-Z][\w-]*)/)?.[1] ?? 'div';
+  const pos = matchingClose(out, tagName, openEnd);
+  if (pos < 0) return undefined;
+  return out.slice(0, pos) + snippet + out.slice(pos);
+}
+
+/** Surgical patch: locked IDs keep Studio values; added IDs are restored, deleted IDs stay deleted. */
 export function patchLockedElements(generated: string, existing: string, lockedIds: string[]): string {
   let out = generated;
   for (const id of lockedIds) {
@@ -77,9 +127,18 @@ export function patchLockedElements(generated: string, existing: string, lockedI
     if (fromStudio && fresh) {
       out = out.replace(fresh.whole, () => fromStudio.whole);
     } else if (fromStudio) {
-      // Studio added an element the template does not generate: keep it verbatim
-      // inside the clip host instead of dropping it on the next compile.
-      out = out.replace(/<\/div>\n<\/template>/, () => `${fromStudio.whole}\n</div>\n</template>`);
+      const parentId = parentIdOf(existing, id);
+      const inserted = parentId ? insertIntoParent(out, parentId, fromStudio.whole) : undefined;
+      if (inserted) {
+        out = inserted;
+      } else if (out.includes('</template>')) {
+        out = out.replace('</template>', () => `${fromStudio.whole}\n</template>`);
+      } else if (out.includes('</body>')) {
+        out = out.replace('</body>', () => `${fromStudio.whole}\n</body>`);
+      }
+    } else if (fresh) {
+      // Studio deleted a generated element: honour the deletion instead of regenerating it.
+      out = out.replace(fresh.whole, () => '');
     }
   }
   return out;
@@ -103,7 +162,7 @@ export function compileProject(slug: string, opts: { only?: string[] } = {}): Co
     if (opts.only && path === 'SPEC.md') continue;
     const target = join(dir, path);
     let output = content;
-    if (sceneId && path.endsWith('.html') && lockedIds.length > 0) {
+    if (path.endsWith('.html') && lockedIds.length > 0) {
       try { output = patchLockedElements(content, readFileSync(target, 'utf8'), lockedIds); } catch { /* first compile */ }
     }
     mkdirSync(dirname(target), { recursive: true });

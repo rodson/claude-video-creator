@@ -81,7 +81,13 @@ export async function run(argv: string[], deps: CliDeps = {}): Promise<number> {
       }
       case 'preview': {
         const result = await commandRunner.run('npx', ['hyperframes', 'preview', '--background', dir]);
-        const port = Number(result.stdout.match(/"port"\s*:\s*(\d+)/)?.[1] ?? result.stdout.match(/localhost:(\d+)/)?.[1] ?? 3000);
+        if (result.code !== 0) {
+          out(`preview --background 启动失败（退出码 ${result.code}）：${result.stderr || '无错误输出'}`);
+          return 1;
+        }
+        const portText = result.stdout.match(/"port"\s*:\s*(\d+)/)?.[1] ?? result.stdout.match(/localhost:(\d+)/)?.[1];
+        if (!portText) { out('preview 未返回 Studio 端口，无法确认预览就绪'); return 1; }
+        const port = Number(portText);
         const url = `http://localhost:${port}/#project/${slug}`;
         const status = await httpCheck(url);
         if (status !== 200) { out(`Studio 预览未就绪：HTTP ${status} (${url})`); return 1; }

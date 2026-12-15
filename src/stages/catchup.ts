@@ -42,7 +42,8 @@ type Element = { tag: string; body: string; attrs: Record<string, string> };
 
 export function extractElements(html: string): Map<string, Element> {
   const out = new Map<string, Element>();
-  const re = /<([a-zA-Z][\w-]*)([^>]*\sid="([^"]+)"[^>]*)>([\s\S]*?)<\/\1>/g;
+  // Attribute-aware: '>' inside quoted attribute values must not end the tag.
+  const re = /<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*\sid="([^"]+)"(?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/\1>/g;
   for (const m of html.matchAll(re)) {
     const attrs = Object.fromEntries([...m[2].matchAll(/([a-zA-Z-]+)="([^"]*)"/g)].map(a => [a[1], a[2]]));
     out.set(m[3], { tag: `<${m[1]}${m[2]}>`, body: m[4], attrs });
@@ -97,14 +98,17 @@ export function applyTimelineDiff(p: Project, timeline: TimelineJson, editedHtml
     const elements = extractElements(html);
     for (const [elementId, el] of elements) {
       if (!overrides.has(elementId)) continue;
-      if (el.attrs['data-var-text'] !== undefined && el.body.trim().length > 0) {
-        shot.variables.text = el.body.trim();
+      // Only leaf text is screen text; a container's inner markup is never a clause.
+      const body = el.body.trim();
+      if (el.attrs['data-var-text'] !== undefined && body.length > 0 && !body.includes('<') && !elementId.endsWith('-host')) {
+        shot.variables.text = body;
       }
       if (el.attrs['data-start'] !== undefined) shot.start = Number(el.attrs['data-start']);
       if (el.attrs['data-duration'] !== undefined) shot.duration = Number(el.attrs['data-duration']);
       if (el.attrs['data-var-src'] !== undefined) shot.variables.src = el.attrs['data-var-src'];
     }
-    const color = html.match(new RegExp(`--${id}:\\s*([^;]+);`))?.[1];
+    const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const color = html.match(new RegExp(`--${escapedId}:\\s*([^;]+);`))?.[1];
     if (color) shot.variables.color = color.trim();
   }
   next.timeline = {
@@ -128,10 +132,11 @@ export async function syncFromStudio(
   try {
     const catchup = await runner.run('npx', hf('catch-up', dir, ...(opts.override ? ['--override'] : [])));
     const status = tryJson(catchup.stdout);
-    if (status?.conflict === true && !opts.override) {
+    const conflict = status?.conflict === true || /CONFLICT/i.test(catchup.stdout) || /conflict/i.test(catchup.stderr) || catchup.code !== 0;
+    if (conflict && !opts.override) {
       throw new ConflictError(
         'catch-up 冲突：Studio 与 agent 改了同一元素，请先查看 diff 并显式传 --override 再同步',
-        String(status.diff ?? catchup.stdout),
+        String(status?.diff ?? catchup.stdout),
       );
     }
     const history = await runner.run('npx', hf('history', '--since', 'mine', '--who', 'agent', '--json'));

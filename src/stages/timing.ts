@@ -122,6 +122,9 @@ export function detectSilentStretches(windows: BeatWindow[], duration: number): 
       }
     }
   });
+  if (windows.length === 0 && duration > MAX_SILENT_STRETCH) {
+    findings.push({ code: 'silent_stretch', message: `整条 ${duration.toFixed(2)}s 解说没有匹配到任何 beat；请补录解说或修正 beats`, severity: 'error' });
+  }
   return findings;
 }
 
@@ -140,36 +143,79 @@ export function minReadableSec(shot: Shot, beatText: string): { wordsOnScreen: n
  */
 export function compileTimeline(project: Project): Project {
   if (!project.narration) throw new TimingError('missing narration transcript: record one continuous narration first');
-  const windows = matchBeatWindows(project);
-  const findings = detectSilentStretches(windows, project.narration.duration);
-  if (findings.length > 0) {
-    throw new TimingError(findings.map(f => f.message).join('; '), { findings });
+  const duration = project.narration.duration;
+  if (project.narration.transcript.words.length === 0 || project.beats.length === 0) {
+    throw new TimingError('no narration clock: beats or transcript words are empty; cannot invent a timeline', {
+      findings: [{ code: 'missing_narration_clock', message: '没有解说词级时间或 beats，不能推断时间线；请补录一整条解说并写出 beats', severity: 'error' }],
+    });
   }
+  const ids = new Set<string>();
+  for (const shot of project.shots) {
+    if (ids.has(shot.id)) {
+      throw new TimingError(`duplicate shot id "${shot.id}"`, {
+        findings: [{ code: 'duplicate_shot_id', message: `镜头 id ${shot.id} 重复；编译产物会互相覆盖，请改成唯一 id`, severity: 'error' }],
+      });
+    }
+    ids.add(shot.id);
+    if (shot.beatId && !project.beats.some(b => b.id === shot.beatId)) {
+      throw new TimingError(`shot ${shot.id} references missing beat ${shot.beatId}`, {
+        beatId: shot.beatId,
+        findings: [{ code: 'unmatched_beat', message: `镜头 ${shot.id} 指向不存在的 beat ${shot.beatId}；请修正 beatId，不猜时间线`, beatId: shot.beatId, severity: 'error' }],
+      });
+    }
+  }
+  const windows = matchBeatWindows(project);
+  const findings = detectSilentStretches(windows, duration);
+  if (findings.length > 0) throw new TimingError(findings.map(f => f.message).join('; '), { findings });
   const windowById = new Map(windows.map(w => [w.beatId, w]));
   const next: Project = structuredClone(project);
+  const desired: number[] = [];
+  const mins: number[] = [];
   let cursor = 0;
-  next.shots = next.shots.map((shot, i) => {
-    const beat = next.beats.find(b => b.id === shot.beatId) ?? next.beats[i];
+  const shots = next.shots.map((shot, i) => {
+    const beat = shot.beatId ? next.beats.find(b => b.id === shot.beatId) : next.beats[i];
     const window = beat ? windowById.get(beat.id) : undefined;
-    const start = Math.max(window?.start ?? cursor, cursor);
     const readable = minReadableSec(shot, beat?.onScreenText ?? '');
-    const duration = Math.max(window ? window.end - window.start : 0, readable.seconds);
-    cursor = start + duration;
-    return {
-      ...shot,
-      start,
-      duration,
-      minReadableSec: readable.seconds,
-      wordsOnScreen: readable.wordsOnScreen,
-    };
+    const pref = Math.max(window ? window.end - window.start : 0, readable.seconds);
+    const start = Math.max(Math.min(window?.start ?? cursor, duration), cursor);
+    cursor = start + pref;
+    desired.push(pref);
+    mins.push(readable.seconds);
+    return { ...shot, start, duration: pref, minReadableSec: readable.seconds, wordsOnScreen: readable.wordsOnScreen };
   });
-  if (next.shots.length > 0) {
-    const last = next.shots[next.shots.length - 1];
-    last.duration = Math.max(last.duration!, project.narration.duration - last.start!);
+  const totalMin = mins.reduce((a, b) => a + b, 0);
+  if (totalMin > duration + 1e-6) {
+    throw new TimingError(`镜头最小可读时长合计 ${totalMin.toFixed(2)}s 超过解说 ${duration.toFixed(2)}s；请缩短屏显文字或延长解说录音`, {
+      findings: [{ code: 'duration_too_short', message: `解说 ${duration.toFixed(2)}s 装不下所有屏显文字（需 ${totalMin.toFixed(2)}s）；请缩短屏显文字或延长解说录音`, severity: 'error' }],
+    });
   }
+  if (cursor > duration + 1e-6 && shots.length > 0) {
+    // Fit the film without breaking min readable time: distribute the slack by preference.
+    const slack = duration - totalMin;
+    const weights = desired.map((d, i) => Math.max(0, d - mins[i]));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    let t = 0;
+    shots.forEach((shot, i) => {
+      shot.start = t;
+      shot.duration = mins[i] + slack * (totalWeight > 0 ? weights[i] / totalWeight : 1 / shots.length);
+      t += shot.duration;
+    });
+  }
+  if (shots.length > 0) {
+    const last = shots[shots.length - 1];
+    last.duration = duration - last.start;
+    for (const shot of shots) {
+      if (shot.start < -1e-6 || shot.duration <= 0 || shot.start + shot.duration > duration + 1e-6 || shot.duration + 1e-6 < shot.minReadableSec!) {
+        throw new TimingError(`镜头 ${shot.id} 的时间 (${shot.start.toFixed(2)}, ${shot.duration.toFixed(2)}) 越界或违反最小可读时长`, {
+          findings: [{ code: 'shot_out_of_range', message: `镜头 ${shot.id} 超出根时长 ${duration.toFixed(2)}s 或不满足最小可读时长；请缩短屏显文字或延长解说`, severity: 'error' }],
+        });
+      }
+    }
+  }
+  next.shots = shots;
   next.timeline = {
-    duration: project.narration.duration,
-    clips: next.shots.map(s => ({ id: s.id, start: s.start!, duration: s.duration!, file: `compositions/${s.id}.html` })),
+    duration,
+    clips: shots.map(s => ({ id: s.id, start: s.start, duration: s.duration, file: `compositions/${s.id}.html` })),
   };
   return parseProject(next);
 }

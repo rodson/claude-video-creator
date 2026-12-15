@@ -27,7 +27,10 @@ export function setApproval(slug: string, gate: Gate): void {
 }
 
 export function requireApproval(slug: string, gate: Gate): void {
-  if (!readProject(slug).approvals[gate]) {
-    throw new ApprovalError(`关卡 ${gate} 未确认：请先运行 approve ${gate} ${slug}`, gate);
+  const p = readProject(slug);
+  const chain = GATES.slice(0, GATES.indexOf(gate) + 1);
+  const missing = chain.find(g => !p.approvals[g]);
+  if (missing) {
+    throw new ApprovalError(`关卡 ${gate} 未确认：前置关卡 ${missing} 也未确认，请先运行 approve ${missing} ${slug}`, gate);
   }
 }

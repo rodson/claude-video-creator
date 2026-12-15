@@ -36,11 +36,11 @@ export function parseProbe(json: unknown): Probe {
   const streams = Array.isArray(raw.streams) ? raw.streams : [];
   const video = streams.find(s => s.codec_type === 'video') ?? {};
   const audio = streams.find(s => s.codec_type === 'audio') ?? {};
-  const duration = Number(raw.format?.duration ?? video.duration ?? audio.duration ?? 0);
+  const finite = (v: unknown): number => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
   return ProbeSchema.parse({
-    duration: Number.isFinite(duration) ? duration : 0,
-    width: Number(video.width ?? 0),
-    height: Number(video.height ?? 0),
+    duration: finite(raw.format?.duration ?? video.duration ?? audio.duration ?? 0),
+    width: finite(video.width ?? 0),
+    height: finite(video.height ?? 0),
     avgFrameRate: String(video.avg_frame_rate ?? video.r_frame_rate ?? '0/0'),
     hasAudio: streams.some(s => s.codec_type === 'audio'),
   });
@@ -169,16 +169,53 @@ export async function ingestInbox(slug: string, runner: CommandRunner = defaultR
   for (const file of files) {
     const kind = assetKind(file);
     if (!kind) continue;
+    const name = basename(file);
+    const exact = kind === 'demo'
+      ? request.items.find(i => i.kind === 'demo' && i.spec.includes(name))
+      : undefined;
     const requirement = kind === 'narration'
       ? request.items.find(i => i.kind === 'narration')
-      : request.items.find(i => i.kind === 'demo' && i.spec.includes(basename(file)))
-        ?? request.items.find(i => i.kind === 'demo');
+      : exact ?? request.items.find(i => i.kind === 'demo');
     if (!requirement) continue;
+    if (kind === 'demo' && !exact) {
+      findings.push({
+        code: 'unexpected_asset',
+        message: `${name} 不在 material-request.json 的 demo 清单里；请按清单重命名或补拍对应片段后再接入`,
+        ref: name, severity: 'error',
+      });
+    }
     const result = await runner.run('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file]);
-    const probe = parseProbe(JSON.parse(result.stdout || '{}'));
+    if (result.code !== 0 || !result.stdout.trim()) {
+      findings.push({
+        code: 'probe_failed',
+        message: `${name}：ffprobe 退出码 ${result.code} / 无输出，无法探测；请补录或补拍一个可解码的文件（${result.stderr || '无错误输出'}）`,
+        ref: name, severity: 'error',
+      });
+      continue;
+    }
+    let probe: Probe;
+    try { probe = parseProbe(JSON.parse(result.stdout)); }
+    catch (e) {
+      findings.push({ code: 'probe_failed', message: `${name}：ffprobe 输出无法解析（${String(e)}）；请补录或补拍一个可解码的文件`, ref: name, severity: 'error' });
+      continue;
+    }
     probed.push({ file, kind, probe, requirement });
     for (const f of validateAsset(probe, requirement)) {
-      findings.push({ ...f, ref: basename(file), message: `${basename(file)}：${f.message}` });
+      findings.push({ ...f, ref: name, message: `${name}：${f.message}` });
+    }
+    if (kind === 'narration' && probe.duration <= 0) {
+      findings.push({ code: 'bad_duration', message: `${name}：ffprobe 时长无效（N/A 或 0）；请补录一整条连续中文解说并确认音轨有可读取的时长`, ref: name, severity: 'error' });
+    }
+  }
+  for (const item of request.items.filter(i => i.required && (i.kind === 'narration' || i.kind === 'demo'))) {
+    if (!probed.some(x => x.requirement === item)) {
+      findings.push({
+        code: 'missing_required',
+        message: item.kind === 'narration'
+          ? '缺一整条连续中文解说录音：请按 script.md 顺序一次录完并补录到 inbox/narration.wav'
+          : `缺清单要求的实拍示范 ${item.id}：请按 ${item.spec} 补拍后放 inbox/`,
+        ref: item.id, severity: 'error',
+      });
     }
   }
   if (findings.length > 0) {
@@ -186,6 +223,7 @@ export async function ingestInbox(slug: string, runner: CommandRunner = defaultR
   }
 
   const assets = new Map(p.assets.map(a => [a.id, a]));
+  const lateFindings: Finding[] = [];
   for (const { file, kind, probe } of probed) {
     const name = basename(file);
     const ext = kind === 'narration' ? '.wav' : '.mp4';
@@ -194,7 +232,10 @@ export async function ingestInbox(slug: string, runner: CommandRunner = defaultR
     const ffmpegArgs = kind === 'narration'
       ? ['-y', '-i', file, '-c:a', 'pcm_s16le', join(PROJECT_ROOT, slug, outPath)]
       : ['-y', '-i', file, '-c:v', 'libx264', '-r', String(p.meta.fps), '-pix_fmt', 'yuv420p', join(PROJECT_ROOT, slug, outPath)];
-    await runner.run('ffmpeg', ffmpegArgs);
+    const normalized = await runner.run('ffmpeg', ffmpegArgs);
+    if (normalized.code !== 0) {
+      lateFindings.push({ code: 'normalize_failed', message: `${name}：ffmpeg 规范化失败（${normalized.stderr || '非零退出'}）；请补录或补拍可解码素材`, ref: name, severity: 'error' });
+    }
     assets.set(name, {
       id: name,
       kind,
@@ -212,6 +253,9 @@ export async function ingestInbox(slug: string, runner: CommandRunner = defaultR
   const narration = probed.find(a => a.kind === 'narration');
   if (narration) {
     const result = await runner.run('npx', ['hyperframes', 'transcribe', narration.file, '--json']);
+    if (result.code !== 0) {
+      lateFindings.push({ code: 'transcribe_failed', message: `解说转写失败（${result.stderr || '非零退出'}）；请补录清晰的一整条中文解说后重跑`, ref: basename(narration.file), severity: 'error' });
+    }
     const transcript = parseTranscript(JSON.parse(result.stdout || '{}'));
     p.narration = {
       audioRef: assets.get(basename(narration.file))!.path,
@@ -220,7 +264,9 @@ export async function ingestInbox(slug: string, runner: CommandRunner = defaultR
       sha256: assets.get(basename(narration.file))!.sha256,
     };
   }
+  if (lateFindings.length > 0) throw new IngestError(`素材规范化/转写失败：${lateFindings.map(f => f.code).join(', ')}`, lateFindings);
   p.sourceRefs = await importNotes(slug, [], runner);
   writeProject(slug, p);
   return parseProject(p);
 }
+

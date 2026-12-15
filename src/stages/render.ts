@@ -4,12 +4,14 @@ import { PROJECT_ROOT } from '../schema/project.js';
 import { readProject } from '../schema/io.js';
 import { requireApproval } from '../cli/approvals.js';
 import { defaultRunner, type CommandRunner } from '../util/command.js';
+import { runQa } from './qa.js';
 
 const DURATION_TOLERANCE = 0.1;
 
 /** ffprobe duration === root data-duration, non-empty file, decode smoke test. */
 export async function verifyOutput(path: string, expectedDuration: number, runner: CommandRunner = defaultRunner): Promise<void> {
   const probe = await runner.run('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', path]);
+  if (probe.code !== 0) throw new Error(`ffprobe 失败：${probe.stderr || '非零退出'}`);
   let raw: Record<string, unknown> = {};
   try { raw = JSON.parse(probe.stdout || '{}') as Record<string, unknown>; } catch { /* malformed probe */ }
   const format = (raw.format ?? {}) as Record<string, unknown>;
@@ -26,17 +28,20 @@ export async function verifyOutput(path: string, expectedDuration: number, runne
   if (decode.code !== 0) throw new Error(`解码帧抽检失败：${decode.stderr || 'ffmpeg 非零退出'}`);
 }
 
-/** Render only after the preview gate is approved; verify the delivered mp4. */
+/** Render only after preview approval AND an all-green check --json; verify the mp4. */
 export async function runRender(
   slug: string,
   quality: 'draft' | 'delivery',
   runner: CommandRunner = defaultRunner,
 ): Promise<{ output: string; duration: number }> {
   requireApproval(slug, 'preview');
+  const qa = await runQa(slug, runner);
+  if (!qa.ok) throw new Error(`渲染前 check --json 未全绿：${qa.findings.map(f => f.code).join(', ')}`);
   const p = readProject(slug);
   const duration = p.narration?.duration ?? p.timeline?.duration ?? 0;
   const output = 'out.mp4';
-  await runner.run('npx', ['hyperframes', 'render', '--quality', quality, '--output', output, join(PROJECT_ROOT, slug)]);
+  const rendered = await runner.run('npx', ['hyperframes', 'render', '--quality', quality, '--output', output, join(PROJECT_ROOT, slug)]);
+  if (rendered.code !== 0) throw new Error(`render 失败：${rendered.stderr || '非零退出'}`);
   await verifyOutput(join(PROJECT_ROOT, slug, output), duration, runner);
   return { output, duration };
 }
