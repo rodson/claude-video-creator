@@ -74,7 +74,13 @@ export function patchLockedElements(generated: string, existing: string, lockedI
   for (const id of lockedIds) {
     const fromStudio = lockedElement(existing, id);
     const fresh = lockedElement(out, id);
-    if (fromStudio && fresh) out = out.replace(fresh.whole, fromStudio.whole);
+    if (fromStudio && fresh) {
+      out = out.replace(fresh.whole, () => fromStudio.whole);
+    } else if (fromStudio) {
+      // Studio added an element the template does not generate: keep it verbatim
+      // inside the clip host instead of dropping it on the next compile.
+      out = out.replace(/<\/div>\n<\/template>/, () => `${fromStudio.whole}\n</div>\n</template>`);
+    }
   }
   return out;
 }
