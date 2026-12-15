@@ -1,0 +1,28 @@
+{
+  "language": "zh-CN",
+  "text": "走步就是中枢脚移动例如接球先确立一只脚再迈出同时看标线与圈注最后记住条文编号一次",
+  "words": [
+    { "word": "走步", "start": 0, "end": 2 },
+    { "word": "就是", "start": 2, "end": 4 },
+    { "word": "中枢脚", "start": 4, "end": 6 },
+    { "word": "移动", "start": 6, "end": 8 },
+    { "word": "例如", "start": 8, "end": 10 },
+    { "word": "接球", "start": 10, "end": 12 },
+    { "word": "先", "start": 12, "end": 14 },
+    { "word": "确立", "start": 14, "end": 16 },
+    { "word": "一只", "start": 16, "end": 18 },
+    { "word": "脚", "start": 18, "end": 20 },
+    { "word": "再", "start": 20, "end": 22 },
+    { "word": "迈出", "start": 22, "end": 24 },
+    { "word": "同时", "start": 24, "end": 26 },
+    { "word": "看", "start": 26, "end": 28 },
+    { "word": "标线", "start": 28, "end": 30 },
+    { "word": "与", "start": 30, "end": 32 },
+    { "word": "圈注", "start": 32, "end": 34 },
+    { "word": "最后", "start": 34, "end": 36 },
+    { "word": "记住", "start": 36, "end": 38 },
+    { "word": "条文", "start": 38, "end": 40 },
+    { "word": "编号", "start": 40, "end": 42 },
+    { "word": "一次", "start": 42, "end": 44 }
+  ]
+}

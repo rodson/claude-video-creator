@@ -1,0 +1,9 @@
+{
+  "clips": [
+    { "id": "title-1", "absStart": 0, "absEnd": 8, "file": "compositions/title-1.html" },
+    { "id": "demo-1", "absStart": 8, "absEnd": 20, "file": "compositions/demo-1.html" },
+    { "id": "board-1", "absStart": 20, "absEnd": 30, "file": "compositions/board-1.html" },
+    { "id": "rule-1", "absStart": 30, "absEnd": 38, "file": "compositions/rule-1.html" },
+    { "id": "caption-1", "absStart": 38, "absEnd": 45, "file": "compositions/caption-1.html" }
+  ]
+}
