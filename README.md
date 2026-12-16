@@ -5,6 +5,7 @@
 ## 环境
 
 - Node 22.23.4+（本机 24.x 亦可）、ffmpeg/ffprobe 9.0.2、`hyperframes` CLI 钉在 `0.10.45`
+- Claude Code 客户端 **v2.1.295+**（本机 `@anthropic-ai/claude-code 2.1.303`）：hook 的 `onFailure: "block"` 自该版本起支持；它把 hook 命令的 `exit 1` 变成 fail-closed。旧版本忽略该字段时，PreToolUse 的非零退出只报 "hook failed" 并照常走权限流程，不能保证"hook 坏掉时不静默放行"。
 - `npm install` 后 `npm test` 跑全部 vitest 用例（测试注入假 `CommandRunner`，**不调用真实 API / ffmpeg / Chrome**）
 - 语义层由你已在使用的 Claude Code 客户端提供，模型、思考、会话续接、凭证都由客户端负责；仓库不设 `model`、不设凭证，`.claude/settings.json` 只放 hooks。在仓库根启动客户端会话（cwd = 仓库根）。
 
@@ -77,7 +78,7 @@ npm run cli -- approve preview walking
 
 ## 人工验收（客户端侧，需人操作，不自动化）
 
-以下步骤不能由代码或测试证明，需人在客户端会话里做：
+前置：Claude Code 客户端 v2.1.295+；`.claude/settings.json` 两条 command hook 的 `onFailure: "block"` 是 hook 命令失败按约定 `exit 1` 时仍能 fail-closed 的前提，低于该版本不能验收此行为。以下步骤不能由代码或测试证明，需人在客户端会话里做：
 
 1. 打开 `/hooks` 一次或重启会话加载新配置。
 2. 用 `/script <slug>` 故意写超长解说词，确认 validator findings 被喂回并自修。

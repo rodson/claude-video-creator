@@ -2,7 +2,7 @@
 
 自动化测试 `npx vitest run tests/e2e/vertical-slice.test.ts` 使用 fixture 与假 `CommandRunner`，覆盖 §7 六条验收的结构性行为。以下为**真实素材与真实 Chrome** 的人工验收步骤，不新增代码。
 
-前置：语义层由 Claude Code 客户端提供（模型、思考、会话续接、凭证归客户端，仓库不配置）；在客户端里打开 `/hooks` 一次或重启会话加载 `.claude/settings.json` 配置；ffmpeg/ffprobe 9.0.2、`npx hyperframes preview --background` 可用、Chrome 可启动。
+前置：语义层由 Claude Code 客户端提供（模型、思考、会话续接、凭证归客户端，仓库不配置）；客户端需 **v2.1.295+**（本机 `@anthropic-ai/claude-code 2.1.303`），`.claude/settings.json` 两条 command hook 的 `onFailure: "block"` 是 hook 命令失败按约定 `exit 1` 时仍 fail-closed 的前提，低于该版本不能验收此行为；在客户端里打开 `/hooks` 一次或重启会话加载 `.claude/settings.json` 配置；ffmpeg/ffprobe 9.0.2、`npx hyperframes preview --background` 可用、Chrome 可启动。
 
 顺序：先 `npm run cli -- init walking-violation`，阶段语义工作由 `/idea`、`/script`、`/storyboard`、`/materials` 发起；`materials` 只生成素材清单，用户把文件丢进 `inbox/` 之后才 `npm run cli -- ingest walking-violation`。
 

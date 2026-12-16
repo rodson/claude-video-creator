@@ -164,6 +164,7 @@ export async function run(argv: string[], deps: CliDeps = {}): Promise<number> {
       }
       case 'revise': {
         const plan = planRevise(readBaseline(slug), readProject(slug));
+        requireApproval(slug, 'materials');
         const result = compileProject(slug, plan.only ? { only: plan.only } : {});
         writeFileSync(join(dir, 'SPEC.md'), renderSpec(readProject(slug)), 'utf8');
         for (const id of plan.staleSceneIds) {

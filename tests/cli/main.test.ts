@@ -185,6 +185,16 @@ test('test_catch_up_writes_baseline', async () => {
   expect(JSON.parse(readFileSync(baselinePath(SLUG), 'utf8')).slug).toBe(SLUG);
 });
 
+test('test_revise_requires_materials_approval', async () => {
+  const { cli, out } = deps();
+  approveThroughStoryboard();
+  expect(await run(['catch-up', SLUG], cli)).toBe(0);
+  expect(existsSync(baselinePath(SLUG))).toBe(true);
+  expect(await run(['revise', SLUG], cli)).not.toBe(0);
+  expect(out.join('\n')).toContain('关卡 materials 未确认');
+  expect(existsSync(baselinePath(SLUG))).toBe(true);
+});
+
 test('test_revise_uses_conservative_only_and_refreshes_spec', async () => {
   const { cli } = deps();
   approveThroughStoryboard();

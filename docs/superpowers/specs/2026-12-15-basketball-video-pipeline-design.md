@@ -3,7 +3,7 @@
 日期：2026-12-15
 状态：待人工审批
 
-**架构修正见 [2026-12-15-claude-code-client-integration-design.md](2026-12-15-claude-code-client-integration-design.md)**（同日）：语义层改由 Claude Code 客户端承担，仓库只留确定性 CLI 工序与客户端原生配置。本文的确定性部分继续有效；§3 模型/凭证、§5.1 技术分工、§5.6 hooks 实现方式、§5.8.3 交互表面、§6 的 Agent SDK 条目已就地下方标注"已被取代"，§4 方案 A 与 §7 验收标准保持原样。
+**架构修正见 [2026-12-15-claude-code-client-integration-design.md](2026-12-15-claude-code-client-integration-design.md)**（同日）：语义层改由 Claude Code 客户端承担，仓库只留确定性 CLI 工序与客户端原生配置。本文的确定性部分继续有效；§3 模型/凭证、§5.1 技术分工、§5.6 hooks 实现方式、§5.8.3 交互表面、§6 的 Agent SDK 条目已就地下方标注"已被取代"，§4 方案 A 与 §7 验收标准保持原样。下文"已被架构修正取代"/"已被取代"标注中的"（§x.y）"节号均指架构修正文档 `2026-12-15-claude-code-client-integration-design.md` 的章节，不是本文的章节。
 
 ## 1. 意图与为什么
 
@@ -101,6 +101,8 @@ claude-video-creator/
   docs/superpowers/specs/2026-12-15-basketball-video-pipeline-design.md
 ```
 
+> **已被架构修正取代（§5.2）**：上面布局里的 `src/agent/`（`query()` 封装、system prompt、hooks、领域 skills）已删除；语义层改由 Claude Code 客户端会话 + `.claude/commands/`、`.claude/agents/`、`.claude/skills/`、`.claude/settings.json` 承担，`src/cli/` 新增 `guards.ts`、`hook.ts`、`revise.ts`、`init.ts` 等确定性入口。`src/stages/`、`src/schema/`、`src/templates/`、`src/validators/` 与 `projects/<slug>/` 的确定性契约不变。
+
 ### 5.3 `project.json` 契约
 
 顶层字段（具体 schema 由 builder 定义，语义固定）：
@@ -175,6 +177,8 @@ agent 的 hooks：`PostToolUse` 在每次写 `project.json` 后跑 validators，
 **首版只跑通垂直切片**：一条 45–60s 的走步规则讲解，覆盖端到端闭环与 `rule` / `board` / `demo` / `caption` / `title` 模板，再用一条投篮技术讲解与一条战术讲解验证模板复用。定义完成 = §7 验收全过。
 
 **明确延后**：`shot3d`（Three.js / `hf-seek` 确定性模拟）、四分类完整知识语料库、`render --batch` 批量变体、薄控制台与多用户、竖屏适配、自动素材分析。这些是同一契约上的扩展点，不需要改 agent 层或 manifest 结构；`shot3d` 在模板库里留好接口即可。
+
+> **已被架构修正取代（§5.2/§5.3）**：仓库已无 `src/agent/`，"不需要改 agent 层"不再成立；语义层由 Claude Code 客户端会话承担，延后项仍是同一确定性契约（`src/stages/`、`src/schema/`、`src/templates/`、`src/validators/` 与 manifest 结构）上的扩展点。
 
 ## 6. 留给 builder 的决定
 
