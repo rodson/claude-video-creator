@@ -196,13 +196,14 @@ test('test_revise_uses_conservative_only_and_refreshes_spec', async () => {
     writeFileSync(scene(id), `${readFileSync(scene(id), 'utf8')}${marker}`, 'utf8');
   }
   const variables = readProject(SLUG);
-  variables.shots.find(s => s.id === 'caption-1')!.variables.text = '条文编号已改';
+  // A middle shot: conservative `only` must include this shot and all downstream shots.
+  variables.shots.find(s => s.id === 'rule-1')!.variables.color = '#ff0000';
   writeProject(SLUG, variables);
   expect(await run(['revise', SLUG], cli)).toBe(0);
   expect(readFileSync(scene('title-1'), 'utf8')).toContain(marker);
-  expect(readFileSync(scene('rule-1'), 'utf8')).toContain(marker);
+  expect(readFileSync(scene('rule-1'), 'utf8')).not.toContain(marker);
+  expect(readFileSync(scene('rule-1'), 'utf8')).toContain('--rule-1: #ff0000;');
   expect(readFileSync(scene('caption-1'), 'utf8')).not.toContain(marker);
-  expect(readFileSync(scene('caption-1'), 'utf8')).toContain('条文编号已改');
   expect(readFileSync(join(dir, 'SPEC.md'), 'utf8')).toBe(renderSpec(readProject(SLUG)));
   expect(existsSync(baselinePath(SLUG))).toBe(false);
 
