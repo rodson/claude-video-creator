@@ -1,4 +1,4 @@
-import { readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CATEGORIES, GATES, PROJECT_ROOT, type Project } from '../schema/project.js';
@@ -203,8 +203,15 @@ function ttyConfirm(message: string): boolean {
   process.stdout.write(`${message} 请输入 y 确认：`);
   const buffer = Buffer.alloc(64);
   try {
-    const bytes = readSync(0, buffer, 0, buffer.length, null);
-    return /^(y|yes)$/i.test(buffer.subarray(0, bytes).toString('utf8').trim());
+    // libuv 把 fd 0 设成非阻塞，直接 readSync(0, ...) 会在人敲键前抛 EAGAIN；
+    // 新开的 /dev/tty fd 是阻塞的，能等到终端里那一整行。
+    const fd = openSync('/dev/tty', 'r');
+    try {
+      const bytes = readSync(fd, buffer, 0, buffer.length, null);
+      return /^(y|yes)$/i.test(buffer.subarray(0, bytes).toString('utf8').trim());
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return false;
   }
