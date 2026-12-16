@@ -11,7 +11,6 @@ import { IngestError, ingestInbox } from '../../src/stages/ingest';
 import { deriveMaterialRequest, writeMaterialRequest } from '../../src/stages/materials';
 import { runQa } from '../../src/stages/qa';
 import { verifyOutput } from '../../src/stages/render';
-import type { AgentRunner } from '../../src/agent/orchestrator';
 import type { CommandRunner } from '../../src/util/command';
 
 const SLUG = 'walking-violation';
@@ -82,21 +81,11 @@ function fakeRunner(opts: { noAudio?: boolean } = {}): { runner: CommandRunner; 
   return { runner, calls };
 }
 
-const noopAgent: AgentRunner = { query: () => (async function* () { yield { type: 'result' }; })() };
-const editingAgent: AgentRunner = {
-  query: () => {
-    const p = readProject(SLUG);
-    p.shots.find(s => s.id === 'caption-1')!.variables.text = '条文编号已改';
-    writeProject(SLUG, p);
-    return (async function* () { yield { type: 'result' }; })();
-  },
-};
-
-function deps(runner: CommandRunner, agent = noopAgent): CliDeps {
+function deps(runner: CommandRunner): CliDeps {
   const out: string[] = [];
   return {
     commandRunner: runner,
-    agentRunner: agent,
+    confirm: () => true,
     out: line => out.push(line),
     httpCheck: async () => 200,
     ...{ outLines: out },
@@ -116,7 +105,7 @@ test('test_vertical_slice_full_pipeline', async () => {
   const outLines = (cli as CliDeps & { outLines: string[] }).outLines;
 
   // ① 五个 approvals 关卡依次生效
-  expect(await run(['storyboard', SLUG], cli)).not.toBe(0);
+  expect(await run(['gate', 'storyboard', SLUG], cli)).not.toBe(0);
   expect(outLines.join('\n')).toContain('script');
   expect(() => setApproval(SLUG, 'preview')).toThrow();
   for (const gate of GATES) {
@@ -165,14 +154,17 @@ test('test_vertical_slice_full_pipeline', async () => {
   expect(readFileSync(scene('rule-1'), 'utf8')).toContain('assets/fonts/NotoSansSC-Regular.woff2');
   expect(readFileSync(join(dir, 'REVIEW.md'), 'utf8')).toContain('2.50s');
 
-  // ⑤ Studio 手改 + catch-up + revise 后手改值仍在，只重写受影响文件
+  // ⑤ Studio 手改 + catch-up 留 baseline + 客户端改 project.json + revise 确定性收尾
   const editedPath = scene('rule-1');
   writeFileSync(editedPath, readFileSync(editedPath, 'utf8').replace(/<\/div>\n<\/template>/, `${studioEditSnippet}\n</div>\n</template>`), 'utf8');
   expect(await run(['catch-up', SLUG], cli)).toBe(0);
   expect(readProject(SLUG).manualOverrides.map(o => o.id)).toContain('rule-caption');
   const lockedBefore = readFileSync(editedPath, 'utf8');
   expect(lockedBefore).toContain('id="rule-caption"');
-  expect(await run(['revise', SLUG, '把最后一拍换成条文编号'], deps(runner, editingAgent))).toBe(0);
+  const edited = readProject(SLUG);
+  edited.shots.find(s => s.id === 'caption-1')!.variables.text = '条文编号已改';
+  writeProject(SLUG, edited);
+  expect(await run(['revise', SLUG], cli)).toBe(0);
   expect(readFileSync(editedPath, 'utf8')).toBe(lockedBefore);
   expect(readFileSync(scene('caption-1'), 'utf8')).toContain('条文编号已改');
   expect(readProject(SLUG).manualOverrides.map(o => o.id)).toContain('rule-caption');

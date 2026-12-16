@@ -1,41 +1,64 @@
+import { readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PROJECT_ROOT } from '../schema/project.js';
-import { revise, runStage, type AgentRunner, type Stage } from '../agent/orchestrator.js';
+import { pathToFileURL } from 'node:url';
+import { CATEGORIES, GATES, PROJECT_ROOT, type Project } from '../schema/project.js';
+import { readProject } from '../schema/io.js';
 import { compileProject } from '../stages/compile.js';
 import { ingestInbox } from '../stages/ingest.js';
 import { syncFromStudio } from '../stages/catchup.js';
 import { writeMaterialRequest } from '../stages/materials.js';
+import { renderSpec } from '../stages/spec.js';
 import { writeViews } from '../stages/views.js';
+import { validateKnowledge } from '../validators/knowledge.js';
+import { validateScript } from '../validators/script.js';
+import { validateStoryboard } from '../validators/storyboard.js';
 import { defaultRunner, type CommandRunner } from '../util/command.js';
-import { requireApproval, setApproval, type Gate } from './approvals.js';
+import { previousGate, requireApproval, setApproval, type Gate } from './approvals.js';
+import { HookInputError, runHook } from './hook.js';
+import { initProject } from './init.js';
+import { baselinePath, planRevise, readBaseline, writeBaseline } from './revise.js';
 
 export type CliDeps = {
   commandRunner?: CommandRunner;
-  agentRunner?: AgentRunner;
   httpCheck?: (url: string) => Promise<number>;
   out?: (line: string) => void;
+  confirm?: (message: string) => boolean;
 };
 
 export type { Gate } from './approvals.js';
 
-const GATE_NAMES = ['idea', 'script', 'storyboard', 'materials', 'preview'];
-const STAGES: Stage[] = ['idea', 'script', 'storyboard', 'materials'];
-const COMMANDS = [...STAGES, 'compile', 'preview', 'qa', 'render', 'revise', 'catch-up', 'approve'];
-
-const previousForStage: Record<Stage, Gate | undefined> = {
-  idea: undefined,
-  script: 'idea',
-  storyboard: 'script',
-  materials: 'storyboard',
-};
+const COMMANDS = ['init', 'gate', 'approve', 'materials', 'ingest', 'views', 'validate', 'hook', 'compile', 'preview', 'catch-up', 'revise', 'qa', 'render'];
 
 async function loadStage(name: string): Promise<Record<string, unknown>> {
-  // Runtime wiring for Task 11's qa/render handlers avoids a static import cycle.
+  // Runtime wiring for the qa/render handlers avoids a static import cycle.
   return import(/* @vite-ignore */ `../stages/${name}.js`) as Promise<Record<string, unknown>>;
 }
 
 async function defaultHttpCheck(url: string): Promise<number> {
   try { return (await fetch(url)).status; } catch { return 0; }
+}
+
+/** stdin JSON -> guard -> hook JSON on stdout; errors go to stderr with a non-zero exit. */
+function hookCommand(eventName: string | undefined, out: (line: string) => void): number {
+  if (eventName !== 'PreToolUse' && eventName !== 'PostToolUse') {
+    process.stderr.write(`hook 事件名只接受 PreToolUse|PostToolUse，实际：${eventName ?? '(缺少)'}\n`);
+    process.exitCode = 1;
+    return 1;
+  }
+  try {
+    out(runHook(eventName, readFileSync(0, 'utf8')));
+    return 0;
+  } catch (err) {
+    const message = err instanceof HookInputError ? err.message : `hook 内部错误：${err instanceof Error ? err.message : String(err)}`;
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+    return 1;
+  }
+}
+
+function flagValue(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i === -1 ? undefined : args[i + 1];
 }
 
 /** CLI entry point; returns an exit code. No local web console. */
@@ -44,38 +67,77 @@ export async function run(argv: string[], deps: CliDeps = {}): Promise<number> {
   const commandRunner = deps.commandRunner ?? defaultRunner;
   const httpCheck = deps.httpCheck ?? defaultHttpCheck;
   const [command, ...rest] = argv;
+  // Never let the generic error fallback print hook failures onto hook stdout.
+  if (command === 'hook') return hookCommand(rest[0], out);
   try {
     if (!command || !COMMANDS.includes(command)) {
-      out(`用法：${COMMANDS.join('|')} <slug> ...；approve <gate> <slug>`);
+      out(`用法：${COMMANDS.join('|')} <slug> ...；approve <gate> <slug>；gate <stage> <slug>`);
       return 2;
     }
     if (command === 'approve') {
-      const gate = GATE_NAMES.includes(rest[0]) ? rest[0] as Gate : rest[1] as Gate;
-      const slug = GATE_NAMES.includes(rest[0]) ? rest[1] : rest[0];
+      const gate = rest[0] as Gate;
+      const slug = rest[1];
+      if (!GATES.includes(gate) || !slug) { out(`用法：approve <${GATES.join('|')}> <slug>`); return 2; }
+      if (!deps.confirm) { out('approve 需要 TTY 人工确认，非交互调用不能代签关卡'); return 1; }
+      if (!deps.confirm(`确认关卡 ${gate} (${slug})？`)) { out(`关卡 ${gate} 未确认`); return 1; }
       setApproval(slug, gate);
       out(`已确认关卡 ${gate} (${slug})`);
       return 0;
     }
-    const slug = rest[0];
-    if (!slug) { out('缺少 slug'); return 2; }
-    const dir = join(PROJECT_ROOT, slug);
-    if (STAGES.includes(command as Stage)) {
-      const stage = command as Stage;
-      const previous = previousForStage[stage];
+    if (command === 'gate') {
+      const stage = rest[0] as Gate;
+      const slug = rest[1];
+      if (!GATES.includes(stage) || !slug) { out(`用法：gate <${GATES.join('|')}> <slug>`); return 2; }
+      const previous = previousGate(stage);
       if (previous) requireApproval(slug, previous);
-      if (stage === 'materials') {
-        writeMaterialRequest(slug);
-        await ingestInbox(slug, commandRunner);
-      }
-      await runStage(stage, slug, deps.agentRunner);
-      writeViews(slug);
-      out(`阶段 ${stage} 完成，视图已重建：projects/${slug}/script.md、storyboard.md`);
+      else readProject(slug);
+      out(`关卡护栏 ${stage} 已通过 (${slug})`);
       return 0;
     }
+    const slug = rest[0];
+    if (!slug || slug.startsWith('--')) { out('缺少 slug'); return 2; }
+    const dir = join(PROJECT_ROOT, slug);
     switch (command) {
+      case 'init': {
+        const category = flagValue(rest, '--category');
+        if (category !== undefined && !CATEGORIES.includes(category as Project['meta']['category'])) {
+          out(`--category 只接受 ${CATEGORIES.join('|')}`);
+          return 2;
+        }
+        initProject(slug, { category: category as Project['meta']['category'] | undefined, title: flagValue(rest, '--title') });
+        out(`已初始化 projects/${slug}/project.json`);
+        return 0;
+      }
+      case 'materials': {
+        requireApproval(slug, 'storyboard');
+        writeMaterialRequest(slug);
+        writeViews(slug);
+        out(`素材清单与视图已重建：projects/${slug}/material-request.json、script.md、storyboard.md`);
+        return 0;
+      }
+      case 'ingest': {
+        requireApproval(slug, 'storyboard');
+        await ingestInbox(slug, commandRunner);
+        writeViews(slug);
+        out(`inbox 素材已接入，视图已重建：projects/${slug}/script.md、storyboard.md`);
+        return 0;
+      }
+      case 'views': {
+        writeViews(slug);
+        out(`视图已重建：projects/${slug}/script.md、storyboard.md`);
+        return 0;
+      }
+      case 'validate': {
+        const p = readProject(slug);
+        const findings = [...validateScript(p), ...validateStoryboard(p), ...validateKnowledge(p)];
+        out(JSON.stringify(findings));
+        return findings.length > 0 ? 1 : 0;
+      }
       case 'compile': {
         requireApproval(slug, 'materials');
-        const result = compileProject(slug);
+        const i = rest.indexOf('--only');
+        const only = i === -1 ? undefined : rest.slice(i + 1).filter(a => !a.startsWith('--'));
+        const result = compileProject(slug, only && only.length > 0 ? { only } : {});
         out(`已编译 ${result.files.length} 个文件，根时长 ${result.rootDuration}s`);
         return 0;
       }
@@ -94,14 +156,23 @@ export async function run(argv: string[], deps: CliDeps = {}): Promise<number> {
         out(`Studio 预览：${url}（HTTP 200）；确认后运行 approve preview ${slug}`);
         return 0;
       }
-      case 'revise': {
-        await revise(slug, rest.slice(1).join(' '), deps.agentRunner, commandRunner);
-        out('已按自然语言修订并外科式重编译');
-        return 0;
-      }
       case 'catch-up': {
         await syncFromStudio(slug, commandRunner);
-        out('Studio 改动已回流 project.json');
+        writeBaseline(slug, readProject(slug));
+        out('Studio 改动已回流 project.json，revise baseline 已写入');
+        return 0;
+      }
+      case 'revise': {
+        const plan = planRevise(readBaseline(slug), readProject(slug));
+        const result = compileProject(slug, plan.only ? { only: plan.only } : {});
+        writeFileSync(join(dir, 'SPEC.md'), renderSpec(readProject(slug)), 'utf8');
+        for (const id of plan.staleSceneIds) {
+          rmSync(join(dir, 'compositions', `${id}.html`), { force: true });
+          rmSync(join(dir, `${id}.motion.json`), { force: true });
+        }
+        writeViews(slug);
+        rmSync(baselinePath(slug), { force: true });
+        out(`已按差量重编译 ${result.files.length} 个文件，SPEC.md 与视图已刷新`);
         return 0;
       }
       case 'qa': {
@@ -125,4 +196,22 @@ export async function run(argv: string[], deps: CliDeps = {}): Promise<number> {
     out(err instanceof Error ? err.message : String(err));
     return 1;
   }
+}
+
+function ttyConfirm(message: string): boolean {
+  process.stdout.write(`${message} 请输入 y 确认：`);
+  const buffer = Buffer.alloc(64);
+  try {
+    const bytes = readSync(0, buffer, 0, buffer.length, null);
+    return /^(y|yes)$/i.test(buffer.subarray(0, bytes).toString('utf8').trim());
+  } catch {
+    return false;
+  }
+}
+
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  const argv = process.argv.slice(2);
+  const deps: CliDeps = process.stdin.isTTY ? { confirm: ttyConfirm } : {};
+  process.exitCode = argv[0] === 'hook' ? hookCommand(argv[1], console.log) : await run(argv, deps);
 }
