@@ -10,4 +10,4 @@ argument-hint: <slug> <自然语言指令>
 3. 读 `idea`、`beats`、`shots`；按指令只改语义字段，保持 `shots[].id` 稳定，不覆盖 `manualOverrides` 锁定值，不动编译字段与视图文件。
 4. 按 hook 的 findings 自修，必要时 `! npm run cli -- validate <slug>` 排查。
 5. 末尾 `! npm run cli -- revise <slug>` 做确定性收尾（差量重编译、刷新 `SPEC.md` 与视图、删除陈旧场景文件）。
-6. 本命令不新增确认关卡；`gate preview` 已要求 `preview` 及前置关卡由人工确认过。
+6. 本命令不新增确认关卡；`gate preview` 已要求 `materials` 及前置关卡由人工确认过；`qa`/`render` 仍需 `approve preview`。

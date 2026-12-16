@@ -67,6 +67,7 @@ test('test_command_files_hold_workflows_only', () => {
   }
   const revise = read(commandPath('revise'));
   expect(revise.indexOf('catch-up')).toBeLessThan(revise.indexOf('npm run cli -- revise'));
+  expect(revise).toContain('`gate preview` 已要求 `materials` 及前置关卡由人工确认过；`qa`/`render` 仍需 `approve preview`');
 });
 
 test('test_agent_files_preserve_sdk_agent_definitions', () => {
