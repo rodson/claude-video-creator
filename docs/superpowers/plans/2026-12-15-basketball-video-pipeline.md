@@ -350,3 +350,15 @@ test_vertical_slice_full_pipeline
 - [ ] **Step 3: 实现** — 补 fixtures 与最小胶水（不新增架构）：用 ffmpeg 生成的小占位视频/音频、假 `CommandRunner` 返回 fixture `check --json`/`timeline --json`/ffprobe；`README.md` 写 CLI 用法、凭证 `ant auth login`、`npx hyperframes preview --background` 的 Studio URL 与"用户自己录一整条解说、把讲义放 inbox/knowledge/"；真实素材与真实 Chrome 的人工验收步骤写成 `docs/superpowers/plans/` 下的验收清单（含再用一条投篮技术讲解与一条战术讲解验证模板复用，不新增代码）
 - [ ] **Step 4: 跑测试确认通过** — `npx vitest run && npx vitest run tests/e2e/vertical-slice.test.ts`，期望全 PASS
 - [ ] **Step 5: Commit** — `git commit -m "test: walking-violation vertical slice acceptance"`
+
+---
+
+## 架构修正（2026-12-16 追加，改造设计文档日期 2026-12-15）
+
+本文件是已完成工作的**历史记录**，上面的任务与 Global Constraints 一律不重写；此处只追加一条修正说明。
+
+**Task 9（Agent SDK 编排、hooks 与领域技能）与 Task 10（CLI 与确认关卡）中的 SDK 编排部分已被本次改造取代**：删掉 `src/agent/` 与 `@anthropic-ai/claude-agent-sdk`，不再有 `query()` 编排、`AgentRunner`、`stagePrompt`/`revisePrompt` 或 SDK 会话；语义层由 Claude Code 客户端承担，纪律在 `CLAUDE.md`，阶段工作流在 `.claude/commands/`，查证 subagent 在 `.claude/agents/`，领域知识在 `.claude/skills/basketball-video/SKILL.md`，写文件前后守卫由 `.claude/settings.json` 的两条 command hook 经 `src/cli/hook.ts` 适配 `src/cli/guards.ts` 纯函数。CLI 变成有 argv 入口的确定性命令集（`npm run cli -- <command> ...`），由客户端通过 Bash 调用；五个确认关卡靠 `setApproval` 链 + 各命令 `requireApproval` 强制且 `approve` 需 TTY 人工确认；`revise` 由 `catch-up` baseline 差量确定性收尾。模型、思考、会话续接、凭证归客户端，仓库不配置。
+
+`project.json` 契约、视图、编译产物、素材推导、讲义导入、`catch-up` 回流、`qa`/`render` 闸门等确定性部分（即其余 Task 的成果）继续有效。
+
+架构权威：`docs/superpowers/specs/2026-12-15-claude-code-client-integration-design.md`；**新实施计划另起一份**：`docs/superpowers/plans/2026-12-15-claude-code-client-integration.md`。

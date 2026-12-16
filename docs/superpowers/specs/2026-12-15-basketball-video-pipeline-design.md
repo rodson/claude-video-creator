@@ -3,6 +3,8 @@
 日期：2026-12-15
 状态：待人工审批
 
+**架构修正见 [2026-12-15-claude-code-client-integration-design.md](2026-12-15-claude-code-client-integration-design.md)**（同日）：语义层改由 Claude Code 客户端承担，仓库只留确定性 CLI 工序与客户端原生配置。本文的确定性部分继续有效；§3 模型/凭证、§5.1 技术分工、§5.6 hooks 实现方式、§5.8.3 交互表面、§6 的 Agent SDK 条目已就地下方标注"已被取代"，§4 方案 A 与 §7 验收标准保持原样。
+
 ## 1. 意图与为什么
 
 用户是 Web 全栈开发 + 篮球视频创作者，内容类型是**投篮技术讲解、篮球技术教学、比赛战术讲解、篮球规则讲解**。这四类都是「讲解型」影片：观众看完要懂一个东西，主力画面是少量实拍示范 + 按讲解节奏逐步长出来的示意图与标注，而不是从大量素材里挑镜头卡点。
@@ -42,6 +44,7 @@
 - 环境：空仓库（仅 `.git`）；Node 22.23.4、ffmpeg 9.0.2、hyperframes CLI 0.10.45。Node 22+ 与 FFmpeg 是硬依赖，CLI 版本在 `package.json` 里钉住。
 - 语言：TypeScript/Node（本项目决定，依据用户给出的 JS 系技术栈与 Web 全栈背景）。
 - 模型与凭证：默认 `claude-opus-5-5`，自适应思考，长输出用流式；本机个人使用可用 `ant auth login`（或 `ANTHROPIC_API_KEY`）。若日后把这套东西对外提供，按 Agent SDK 条款改用 API key 认证，不使用 claude.ai 登录/额度。
+  - **已被架构修正取代（§5.7）**：模型、思考、会话续接、凭证都由 Claude Code 客户端负责，仓库不设 `model`、不设凭证、不做 SDK 认证；`.claude/settings.json` 只放 hooks。
 - 中文排版：HyperFrames 自带字体基本只有拉丁字形，中文字体必须放 `assets/fonts/` 并用 `@font-face` 声明，否则 lint 报 `font_family_without_font_face`。
 - HyperFrames 渲染契约：合成里禁止 `Date.now()`、未播种的 `Math.random()`、网络请求、定时器、无限 repeat；所有可见状态必须是时间轴时间的函数。
 - 素材路径一律 `assets/...` 相对路径（子合成里也一样），渲染期不联网。
@@ -69,6 +72,8 @@
 | Three.js | 仅 `shot3d` 类型镜头：出手角度、抛物线、旋转等空间问题；通过 `hf-seek` 协议驱动 |
 | ffmpeg / ffprobe | 素材规范化（恒定帧率 H.264 代理）、慢放/定格帧抽取、音轨规范化、成片时长与空文件校验 |
 | Remotion | v1 不用；保留为未来的渲染适配器，契约不变 |
+
+> **已被架构修正取代（§5.1）**：上表首行的 `@anthropic-ai/claude-agent-sdk`（本机 `query()`）编排已删除；访谈澄清、脚本、分镜、素材清单措辞与按反馈修订由 Claude Code 客户端会话里的 `CLAUDE.md`、`.claude/commands/`、`.claude/agents/`、`.claude/skills/` 与 `.claude/settings.json` hooks 承担，模型/凭证/会话归客户端。HyperFrames、Three.js、ffmpeg、Remotion 四行的确定性契约不变。
 
 ### 5.2 仓库布局
 
@@ -147,6 +152,8 @@ claude-video-creator/
 
 agent 的 hooks：`PostToolUse` 在每次写 `project.json` 后跑 validators，不通过就把具体错误作为反馈塞回 agent 让它自己修，而不是让人来看一堆 JSON；`PreToolUse` 拦住直接写 `compositions/*.html` 的尝试（编译产物只能由 compile 生成，Studio 的人工改动例外）。
 
+> **hooks 实现方式已被架构修正取代（§3/§5.4）**：不再是 SDK `hooks` 选项，而是 `.claude/settings.json` 的两条 command hook（`matcher: "Write|Edit|MultiEdit"`、`timeout: 60`、`onFailure: "block"`）→ `npm run cli -- hook PreToolUse|PostToolUse` 的 stdin/stdout 适配 → `src/cli/guards.ts` 纯函数；`PostToolUse` 用 `decision: block` + `hookSpecificOutput.additionalContext` 把 findings 喂回客户端自修，`PreToolUse` 用 `hookSpecificOutput.permissionDecision: "deny"` 拦阻。Studio 的人工改动不经过客户端工具，因此 SDK 时代的 `actor: 'studio'` 例外字段已删除；"编译产物只有 compile 可写"这条规则不变。
+
 ### 5.7 领域知识
 
 `.claude/skills/` 放投篮力学要点、技术教学拆解、战术术语与跑位记号；`knowledge/` 是可引用的结构化条目。**语料来源（用户已定）**：只来自用户自己的讲义/笔记——用户把文件放进 `inbox/knowledge/`，系统做一次条目化导入（编号、原文、出处标签），不联网查规则、不自行补充或改写条文，不引入 FIBA/NBA 官方文本作为隐含权威。规则类视频的每条说法必须能指到条目，agent 不靠记忆编条款。subagents 可用于"讲义条目查证"与"战术拆解"这类独立子任务。
@@ -160,6 +167,7 @@ agent 的 hooks：`PostToolUse` 在每次写 `project.json` 后跑 validators，
 1. **Studio 回流的实际值也进 `project.json`**。`catch-up` 后从 `timeline --json` 与 HTML diff 反解被人工改过的 `data-start`/`data-duration`/文案/颜色，写回对应 `shots`/`timeline` 字段；`manualOverrides[]` 只记录"被锁定元素 ID + 锁定原因"，不是真实值的存放处。这样才能从 git-clean checkout 重新生成而保住人工改动，兑现"单一事实来源"。
 2. **优先级与 ID 稳定性**：compile 是外科式补丁（只重写受影响场景文件），不是全量重建；镜头 `id` 稳定不变，叙事重排只改 `start`/`duration`，因此含锁定元素的文件可以被移动/延长而不丢锁定值。若某个文件里同时存在锁定元素和 agent 要改的元素，compile 只补该元素的属性、跳过锁定 ID；agent 若坚持改锁定值，必须 `--override` 并先输出 diff。验收第 4 条按此实现。
 3. **交互表面（由选定方案 A 直接得出）**：v1 = CLI 命令 + HyperFrames Studio，**不建本地 web 控制台、不做上传端点**。素材靠 `inbox/` 目录；五个确认关卡与自然语言修订发生在一个可续接的流式会话式 CLI 中（Agent SDK sessions），`approvals` 落盘到 `project.json`。多项目管理只是 `projects/<slug>` 的目录列出与切换。薄控制台属于未来做产品时的事，列为非目标。
+   - **已被架构修正取代（§5.3/§5.5/§5.6）**：交互表面是 Claude Code 客户端会话（`/idea`、`/script`、`/storyboard`、`/materials`、`/revise` 与自然语言）+ `npm run cli -- <command>` 确定性命令集 + HyperFrames Studio；没有 SDK 自建会话，也没有 `idea`/`script`/`storyboard` CLI 命令。五个关卡仍需人在 TTY 里 `approve` 确认（`setApproval` 链 + 各命令 `requireApproval` 强制），`approvals` 仍落盘到 `project.json`；语义修订经 `/revise` 发起，由 `catch-up` baseline 差量 + `revise` 确定性收尾。不建 web 控制台、不做上传端点、素材靠 `inbox/` 不变。
 4. **音乐与音效来源**：v1 走免费本地路径——`npx hyperframes media-use resolve --local-only`、21 个离线自带音效、本地 MusicGen，`npx hyperframes tts` 仅作草稿占位；不用 HeyGen 付费项。`assets[]` 增加 `provenance`/`license` 字段记录来源；用户也可自备有授权的曲目作为 `optional` 素材替换。素材清单因此会额外列出音乐/音效的**可选项**，而不是要求用户必须提供。
 
 ### 5.9 v1 范围与延后项（用户已定）
@@ -171,6 +179,8 @@ agent 的 hooks：`PostToolUse` 在每次写 `project.json` 后跑 validators，
 ## 6. 留给 builder 的决定
 
 包管理器与 CLI 名称；schema 库（zod 或其他）；Agent SDK `query()` 的具体 option 名与 hook 事件形状（以官方 TypeScript API 为准，不凭记忆猜）；`transcribe` 的后端（Parakeet / whisper）与从词级时间戳推 `start`/`duration` 的具体算法；讲义条目化导入的切分规则；模板的配色/字号等视觉数值（写进 `SPEC.md`）；素材文件命名与代理编码参数；日志与错误码；字幕切分算法；registry block 的具体选用；反编译器对 HTML diff 的具体实现。
+
+> **Agent SDK 条目已被架构修正取代**：`query()` option 名与 SDK hook 事件形状不再由 builder 决定，仓库里没有自建 agent 运行时；客户端 hook 契约固定为 `.claude/settings.json` 的 `hooks.<PreToolUse|PostToolUse>` 数组 + command hook stdin JSON（`tool_input.file_path`）/ stdout hook JSON，见架构修正文档 §3/§5.4。其余留给 builder 的决定不变。
 
 ## 7. 验证方式（第一片垂直切片）
 
